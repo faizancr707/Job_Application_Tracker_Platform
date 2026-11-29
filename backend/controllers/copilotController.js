@@ -47,6 +47,7 @@ const chat = async (req, res) => {
     res.write(`data: ${JSON.stringify({ type: 'session', sessionId })}\n\n`);
 
     let fullResponse = '';
+    let hadStreamError = false;
     try {
       for await (const chunk of runCopilot(req.id, message, chatHistory)) {
         if (chunk.type === 'content') {
@@ -57,13 +58,30 @@ const chat = async (req, res) => {
         }
       }
     } catch (streamErr) {
-      console.error('Copilot stream error:', streamErr.message);
-      fullResponse = fullResponse || 'I encountered an error processing your request. Please try again.';
-      res.write(`data: ${JSON.stringify({ type: 'error', data: 'Processing error occurred.' })}\n\n`);
+      hadStreamError = true;
+      console.error('Copilot stream error:', {
+        status: streamErr.status,
+        code: streamErr.code,
+        message: streamErr.message,
+      });
+
+      let userErrorMsg = 'I encountered an error processing your request. Please try again.';
+      const errCode = streamErr.code || streamErr.error?.code;
+      const errMsgLower = (streamErr.message || '').toLowerCase();
+
+      if (streamErr.status === 401 || errCode === 'expired_secret_key' || errCode === 'invalid_api_key' || errCode === 'missing_api_key' || errMsgLower.includes('api key')) {
+        userErrorMsg = 'OpenAI API key is missing, invalid, or expired. Please update OPENAI_API_KEY in .env.';
+      } else if (streamErr.status === 429 || errMsgLower.includes('rate limit') || errMsgLower.includes('quota')) {
+        userErrorMsg = 'AI provider rate limit or quota exceeded. Please try again in a moment.';
+      } else if (errMsgLower.includes('timeout') || errMsgLower.includes('econnreset') || errMsgLower.includes('network')) {
+        userErrorMsg = 'Connection to AI provider timed out. Please try again.';
+      }
+
+      res.write(`data: ${JSON.stringify({ type: 'error', data: userErrorMsg })}\n\n`);
     }
 
-    // Save assistant response
-    if (fullResponse) {
+    // Only persist valid assistant responses (never pollute session history with failed error turns)
+    if (fullResponse && !hadStreamError) {
       await ChatHistory.create({
         userId: req.id, sessionId, role: 'assistant', content: fullResponse,
         metadata: { timestamp: new Date().toISOString() },

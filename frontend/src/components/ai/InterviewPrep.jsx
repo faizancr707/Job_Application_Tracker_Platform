@@ -1,11 +1,23 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import axios from 'axios';
 import { INTERVIEW_API_END_POINT } from '../../utils/constant';
 import MarkdownRenderer from '../shared/MarkdownRenderer';
 import Navbar from '../shared/Navbar';
 import Footer from '../shared/Footer';
-import { Sparkles, MessageSquare, Award, Clock, ArrowRight, RotateCcw, CheckCircle2, AlertTriangle, BookOpen, ChevronDown, History } from 'lucide-react';
+import {
+  Sparkles,
+  MessageSquare,
+  Award,
+  Clock,
+  ArrowRight,
+  RotateCcw,
+  BookOpen,
+  ChevronDown,
+  History,
+  CheckCircle2,
+  RefreshCw,
+} from 'lucide-react';
 import { toast } from 'sonner';
 
 const DOMAINS = [
@@ -25,10 +37,14 @@ const InterviewPrep = () => {
   const [type, setType] = useState('technical');
   const [difficulty, setDifficulty] = useState('mid');
   const [session, setSession] = useState(null);
+  const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState([]);
+  const [questionEvaluations, setQuestionEvaluations] = useState([]);
   const [evaluations, setEvaluations] = useState(null);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [submittingAnswer, setSubmittingAnswer] = useState(false);
+  const [generatingNext, setGeneratingNext] = useState(false);
   const [evaluating, setEvaluating] = useState(false);
   const [tab, setTab] = useState('practice');
 
@@ -45,17 +61,32 @@ const InterviewPrep = () => {
     } catch {}
   };
 
+  const progressStats = useMemo(() => {
+    const totalQuestions = session?.questions?.length || 0;
+    const validEvals = questionEvaluations.filter((ev) => ev && typeof ev.score === 'number');
+    const answeredCount = validEvals.length;
+    const avgScore =
+      answeredCount > 0
+        ? Math.round((validEvals.reduce((sum, ev) => sum + ev.score, 0) / answeredCount) * 10) / 10
+        : null;
+    const pct = totalQuestions > 0 ? Math.min(100, Math.round((answeredCount / totalQuestions) * 100)) : 0;
+    return { totalQuestions, answeredCount, avgScore, pct };
+  }, [session, questionEvaluations]);
+
   const startSession = async () => {
     setLoading(true);
     try {
       const { data } = await axios.post(
         `${INTERVIEW_API_END_POINT}/generate`,
-        { type, difficulty, count: 5 },
+        { type, difficulty, count: 1 },
         { withCredentials: true }
       );
       if (data.success && data.data) {
+        const qLen = data.data.questions?.length || 1;
         setSession(data.data);
-        setAnswers(new Array(data.data.questions?.length || 5).fill(''));
+        setCurrentIndex(0);
+        setAnswers(new Array(qLen).fill(''));
+        setQuestionEvaluations(new Array(qLen).fill(null));
         setEvaluations(null);
       }
     } catch (err) {
@@ -65,8 +96,119 @@ const InterviewPrep = () => {
     }
   };
 
-  const submitAnswers = async () => {
+  const submitCurrentAnswer = async () => {
     if (!session) return;
+    const currentAnswer = (answers[currentIndex] || '').trim();
+    if (!currentAnswer) {
+      toast.error('Please write your answer before submitting.');
+      return;
+    }
+
+    setSubmittingAnswer(true);
+    try {
+      const { data } = await axios.post(
+        `${INTERVIEW_API_END_POINT}/${session.id}/answer`,
+        {
+          questionIndex: currentIndex,
+          answer: currentAnswer,
+          autoGenerateNext: true,
+        },
+        { withCredentials: true }
+      );
+
+      if (data.success && data.data) {
+        const { interview: updatedInterview, evaluation, nextQuestion } = data.data;
+
+        setSession(updatedInterview);
+
+        setQuestionEvaluations((prev) => {
+          const next = [...prev];
+          next[currentIndex] = evaluation;
+          if (nextQuestion && next.length < updatedInterview.questions.length) {
+            next.push(null);
+          }
+          return next;
+        });
+
+        setAnswers((prev) => {
+          const next = [...prev];
+          next[currentIndex] = currentAnswer;
+          if (nextQuestion && next.length < updatedInterview.questions.length) {
+            next.push('');
+          }
+          return next;
+        });
+
+        toast.success(`Answer scored ${evaluation?.score ?? '-'}/10! New unique question ready.`);
+
+        // Automatically display the newly generated unique question for continued practice
+        if (nextQuestion) {
+          setCurrentIndex(updatedInterview.questions.length - 1);
+        }
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to evaluate answer. Please try again.');
+    } finally {
+      setSubmittingAnswer(false);
+    }
+  };
+
+  const handleNextQuestion = async () => {
+    if (!session) return;
+
+    // If a subsequent question already exists in the session, navigate to it without resetting
+    if (currentIndex < (session.questions?.length || 0) - 1) {
+      setCurrentIndex((prev) => prev + 1);
+      return;
+    }
+
+    // Otherwise generate a brand-new unique question for the active session
+    setGeneratingNext(true);
+    try {
+      const { data } = await axios.post(
+        `${INTERVIEW_API_END_POINT}/${session.id}/next-question`,
+        {},
+        { withCredentials: true }
+      );
+      if (data.success && data.data) {
+        const { interview: updatedInterview, nextIndex } = data.data;
+        setSession(updatedInterview);
+        setAnswers((prev) => [...prev, '']);
+        setQuestionEvaluations((prev) => [...prev, null]);
+        setCurrentIndex(nextIndex);
+        toast.success('Generated a new unique question!');
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to generate next question.');
+    } finally {
+      setGeneratingNext(false);
+    }
+  };
+
+  const handleTryAgain = () => {
+    if (!session) return;
+    // Clear only the current question's draft & evaluation without resetting the session
+    setAnswers((prev) => {
+      const next = [...prev];
+      next[currentIndex] = '';
+      return next;
+    });
+    setQuestionEvaluations((prev) => {
+      const next = [...prev];
+      next[currentIndex] = null;
+      return next;
+    });
+    toast.info(`Ready to re-attempt Question ${currentIndex + 1}`);
+  };
+
+  const finishAndSummarize = async () => {
+    if (!session) return;
+    const hasAnyAnswer = answers.some((a) => (a || '').trim().length > 0);
+    if (!hasAnyAnswer) {
+      toast.error('Please submit at least one answer before finishing the session.');
+      return;
+    }
+
     setEvaluating(true);
     try {
       const { data } = await axios.post(
@@ -77,7 +219,7 @@ const InterviewPrep = () => {
       if (data.success && data.data) {
         setEvaluations(data.data);
         fetchHistory();
-        toast.success('Answers evaluated successfully!');
+        toast.success('Session summary generated!');
       }
     } catch (err) {
       toast.error(err.response?.data?.message || 'Evaluation failed. Please try again.');
@@ -85,6 +227,18 @@ const InterviewPrep = () => {
       setEvaluating(false);
     }
   };
+
+  const currentQuestion = session?.questions?.[currentIndex];
+  const currentEvaluation = questionEvaluations[currentIndex];
+  const answeredHistoryItems = (session?.questions || [])
+    .map((q, idx) => ({
+      index: idx,
+      question: q,
+      answer: answers[idx],
+      evaluation: questionEvaluations[idx],
+    }))
+    .filter((item) => item.evaluation && item.index !== currentIndex)
+    .reverse();
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between font-sans">
@@ -103,7 +257,7 @@ const InterviewPrep = () => {
               AI Mock Interview Simulator
             </h1>
             <p className="text-emerald-frost/80 text-sm sm:text-base mt-2 max-w-xl">
-              Sharpen your responses against real company interview questions with instant scoring, strengths, and model answers.
+              Sharpen your responses against real company interview questions with instant scoring, unique follow-up questions, and model answers.
             </p>
           </div>
 
@@ -194,11 +348,11 @@ const InterviewPrep = () => {
                   {loading ? (
                     <>
                       <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Generating Curated Questions...</span>
+                      <span>Preparing First Question...</span>
                     </>
                   ) : (
                     <>
-                      <span>🎯 Begin Mock Interview (5 Questions)</span>
+                      <span>🎯 Begin Interactive Mock Interview</span>
                       <ArrowRight className="w-4 h-4" />
                     </>
                   )}
@@ -208,57 +362,114 @@ const InterviewPrep = () => {
           </motion.div>
         )}
 
-        {/* In-Session Question Answering */}
-        {tab === 'practice' && session && !evaluations && (
+        {/* Active Progressive Practice View */}
+        {tab === 'practice' && session && !evaluations && currentQuestion && (
           <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-            <div className="flex items-center justify-between bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold px-3 py-1 rounded-full bg-electric-50 text-electric-700 border border-electric-100 capitalize">
-                  {session.type?.replace('_', ' ')}
-                </span>
-                <span className="text-xs text-slate-500 capitalize">• {session.difficulty} level</span>
+            {/* Dynamic Progress & Session Tracker Bar */}
+            <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-sm space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-bold px-3 py-1 rounded-full bg-electric-50 text-electric-700 border border-electric-100 capitalize">
+                    {session.type?.replace('_', ' ')}
+                  </span>
+                  <span className="text-xs text-slate-500 capitalize font-medium">
+                    • {session.difficulty} level
+                  </span>
+                  <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                    Answered: {progressStats.answeredCount}
+                  </span>
+                  {progressStats.avgScore !== null && (
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Avg Score: {progressStats.avgScore}/10
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={() => {
+                    setSession(null);
+                    setAnswers([]);
+                    setQuestionEvaluations([]);
+                    setCurrentIndex(0);
+                  }}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>New Session</span>
+                </button>
               </div>
-              <button
-                onClick={() => {
-                  setSession(null);
-                  setAnswers([]);
-                }}
-                className="text-xs font-bold text-slate-500 hover:text-slate-800 flex items-center gap-1"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset</span>
-              </button>
+
+              {/* Progress Bar */}
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <motion.div
+                  className="h-full bg-gradient-to-r from-emerald-500 to-electric-600 rounded-full"
+                  initial={{ width: 0 }}
+                  animate={{ width: `${progressStats.pct}%` }}
+                  transition={{ duration: 0.4, ease: 'easeOut' }}
+                />
+              </div>
+
+              {/* Question Navigator Pills */}
+              <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                {session.questions.map((_, idx) => {
+                  const isAnswered = Boolean(questionEvaluations[idx]);
+                  const isCurrent = idx === currentIndex;
+                  return (
+                    <button
+                      key={idx}
+                      onClick={() => setCurrentIndex(idx)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
+                        isCurrent
+                          ? 'bg-electric-600 text-white shadow-xs'
+                          : isAnswered
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      <span>Q{idx + 1}</span>
+                      {isAnswered && <CheckCircle2 className="w-3 h-3" />}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {session.questions?.map((q, i) => (
-              <div key={i} className="bg-white rounded-2xl border border-slate-100 p-6 sm:p-7 shadow-sm space-y-4">
+            {/* Current Question Card */}
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={currentIndex}
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -12 }}
+                transition={{ duration: 0.25 }}
+                className="bg-white rounded-2xl border border-slate-100 p-6 sm:p-7 shadow-sm space-y-4"
+              >
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700">
-                      Question {i + 1} of {session.questions.length}
+                      Question {currentIndex + 1} of {session.questions.length}
                     </span>
-                    {q.type && (
+                    {currentQuestion.type && (
                       <span className="text-[11px] font-semibold text-slate-500 capitalize">
-                        {q.type}
+                        {currentQuestion.type}
                       </span>
                     )}
                   </div>
-                  {q.timeLimit && (
+                  {currentQuestion.timeLimit && (
                     <span className="inline-flex items-center gap-1 text-xs text-slate-400 font-medium">
                       <Clock className="w-3.5 h-3.5" />
-                      <span>{q.timeLimit} min suggested</span>
+                      <span>{currentQuestion.timeLimit} min suggested</span>
                     </span>
                   )}
                 </div>
 
                 <p className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
-                  {q.question}
+                  {currentQuestion.question}
                 </p>
 
-                {q.expectedTopics && q.expectedTopics.length > 0 && (
+                {currentQuestion.expectedTopics && currentQuestion.expectedTopics.length > 0 && (
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[11px] font-semibold text-slate-400">Key concepts:</span>
-                    {q.expectedTopics.map((t, idx) => (
+                    {currentQuestion.expectedTopics.map((t, idx) => (
                       <span
                         key={idx}
                         className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-slate-50 border border-slate-100 text-slate-600"
@@ -270,42 +481,189 @@ const InterviewPrep = () => {
                 )}
 
                 <textarea
-                  value={answers[i] || ''}
+                  value={answers[currentIndex] || ''}
                   onChange={(e) => {
                     const updated = [...answers];
-                    updated[i] = e.target.value;
+                    updated[currentIndex] = e.target.value;
                     setAnswers(updated);
                   }}
-                  rows={4}
+                  rows={5}
+                  disabled={submittingAnswer || generatingNext}
                   placeholder="Draft your answer here clearly with technical structure, constraints, or the STAR framework..."
-                  className="w-full p-4 rounded-xl border border-slate-200 bg-slate-50/50 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-electric-500 focus:bg-white resize-y"
+                  className="w-full p-4 rounded-xl border border-slate-200 bg-slate-50/50 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-electric-500 focus:bg-white resize-y disabled:opacity-60"
                 />
 
-                <div className="flex justify-end">
+                <div className="flex items-center justify-between flex-wrap gap-3">
                   <span className="text-[11px] text-slate-400 font-medium">
-                    {(answers[i] || '').trim().split(/\s+/).filter(Boolean).length} words
+                    {(answers[currentIndex] || '').trim().split(/\s+/).filter(Boolean).length} words
                   </span>
-                </div>
-              </div>
-            ))}
 
-            <button
-              onClick={submitAnswers}
-              disabled={evaluating}
-              className="w-full py-4 bg-gradient-to-r from-electric-600 to-electric hover:from-electric-700 hover:to-electric-600 text-white font-bold rounded-xl text-base shadow-md hover:shadow-lg transition flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {evaluating ? (
-                <>
-                  <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Evaluating Answers & Benchmarking...</span>
-                </>
-              ) : (
-                <>
-                  <Award className="w-5 h-5 text-electric-200" />
-                  <span>Submit & Receive AI Diagnostic Feedback</span>
-                </>
-              )}
-            </button>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleTryAgain}
+                      disabled={submittingAnswer || generatingNext}
+                      className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-bold transition flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Try Again</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleNextQuestion}
+                      disabled={submittingAnswer || generatingNext}
+                      className="px-4 py-2.5 rounded-xl border border-electric-200 bg-electric-50 hover:bg-electric-100 text-electric-700 text-xs sm:text-sm font-bold transition flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {generatingNext ? (
+                        <>
+                          <div className="w-3.5 h-3.5 border-2 border-electric-600 border-t-transparent rounded-full animate-spin" />
+                          <span>Loading...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>Next Question</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={submitCurrentAnswer}
+                      disabled={submittingAnswer || generatingNext || !(answers[currentIndex] || '').trim()}
+                      className="px-5 py-2.5 bg-gradient-to-r from-electric-600 to-electric hover:from-electric-700 hover:to-electric-600 text-white font-bold rounded-xl text-xs sm:text-sm shadow-sm hover:shadow-md transition flex items-center gap-2 disabled:opacity-50"
+                    >
+                      {submittingAnswer ? (
+                        <>
+                          <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                          <span>Evaluating & Generating Next...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Award className="w-4 h-4 text-electric-200" />
+                          <span>Submit Answer</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Feedback if user navigates back to an already-evaluated question */}
+                {currentEvaluation && (
+                  <div className="mt-4 pt-4 border-t border-slate-100 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Question {currentIndex + 1} Evaluation
+                      </span>
+                      <span className="text-xs font-black px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {currentEvaluation.score}/10
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      {currentEvaluation.strengths?.length > 0 && (
+                        <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-100">
+                          <p className="font-bold text-emerald-800 mb-1">Strengths:</p>
+                          <p className="text-slate-700">{currentEvaluation.strengths.join(' • ')}</p>
+                        </div>
+                      )}
+                      {currentEvaluation.weaknesses?.length > 0 && (
+                        <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-100">
+                          <p className="font-bold text-amber-800 mb-1">Areas to Refine:</p>
+                          <p className="text-slate-700">{currentEvaluation.weaknesses.join(' • ')}</p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </motion.div>
+            </AnimatePresence>
+
+            {/* Finish & View Full Session Summary */}
+            {progressStats.answeredCount > 0 && (
+              <button
+                onClick={finishAndSummarize}
+                disabled={evaluating || submittingAnswer}
+                className="w-full py-3.5 bg-forest-900 hover:bg-forest-950 text-white font-bold rounded-xl text-sm shadow-md transition flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {evaluating ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Generating Full Session Summary...</span>
+                  </>
+                ) : (
+                  <>
+                    <Award className="w-4 h-4 text-emerald-300" />
+                    <span>Finish & View Full Diagnostic Summary ({progressStats.answeredCount} Answered)</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {/* Tracked Previous Questions & Feedback */}
+            {answeredHistoryItems.length > 0 && (
+              <div className="space-y-3 pt-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Previous Questions & Feedback ({answeredHistoryItems.length})
+                </h3>
+                {answeredHistoryItems.map((item) => (
+                  <div
+                    key={item.index}
+                    className="bg-white rounded-2xl border border-slate-100 p-5 shadow-sm space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="text-sm font-bold text-slate-900">
+                        Q{item.index + 1}: {item.question.question}
+                      </p>
+                      <span
+                        className={`text-xs font-black px-2.5 py-1 rounded-full shrink-0 ${
+                          (item.evaluation.score || 0) >= 7
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : (item.evaluation.score || 0) >= 5
+                            ? 'bg-electric-50 text-electric-700'
+                            : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {item.evaluation.score}/10
+                      </span>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-700">
+                      <span className="font-bold text-slate-500">Your Answer: </span>
+                      <span className="italic">{item.answer}</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      {item.evaluation.strengths?.length > 0 && (
+                        <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-100">
+                          <p className="font-bold text-emerald-800 mb-1">Strengths:</p>
+                          <p className="text-slate-700">{item.evaluation.strengths.join(' • ')}</p>
+                        </div>
+                      )}
+                      {item.evaluation.weaknesses?.length > 0 && (
+                        <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-100">
+                          <p className="font-bold text-amber-800 mb-1">Areas to Refine:</p>
+                          <p className="text-slate-700">{item.evaluation.weaknesses.join(' • ')}</p>
+                        </div>
+                      )}
+                    </div>
+
+                    {item.evaluation.improvedAnswer && (
+                      <details className="text-xs group">
+                        <summary className="font-bold text-electric-600 hover:text-electric-700 cursor-pointer flex items-center gap-1">
+                          <BookOpen className="w-3.5 h-3.5" />
+                          <span>View Benchmark Model Answer</span>
+                          <ChevronDown className="w-3.5 h-3.5 group-open:rotate-180 transition-transform" />
+                        </summary>
+                        <div className="mt-2 p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 leading-relaxed">
+                          <MarkdownRenderer content={item.evaluation.improvedAnswer} />
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </motion.div>
         )}
 
@@ -440,6 +798,9 @@ const InterviewPrep = () => {
                 onClick={() => {
                   setSession(null);
                   setEvaluations(null);
+                  setAnswers([]);
+                  setQuestionEvaluations([]);
+                  setCurrentIndex(0);
                 }}
                 className="px-8 py-3 bg-electric-600 hover:bg-electric-700 text-white rounded-xl text-sm font-bold shadow-md transition"
               >

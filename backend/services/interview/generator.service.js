@@ -275,46 +275,135 @@ const DOMAIN_QUESTIONS = {
   }
 };
 
-function fallbackGenerateQuestions({ type, difficulty, jobTitle, count = 5 }) {
+function normalizeQuestionText(text) {
+  return String(text || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function fallbackGenerateQuestions({ type, difficulty, jobTitle, count = 5, excludeQuestions = [] }) {
   const normalizedType = DOMAIN_QUESTIONS[type] ? type : 'technical';
   const normalizedDiff = ['junior', 'mid', 'senior'].includes(difficulty) ? difficulty : 'mid';
+  const excludedSet = new Set((excludeQuestions || []).map(normalizeQuestionText));
 
   const typeBank = DOMAIN_QUESTIONS[normalizedType] || DOMAIN_QUESTIONS.technical;
-  let bank = typeBank[normalizedDiff] || typeBank.mid || [];
+  const primaryBank = typeBank[normalizedDiff] || typeBank.mid || [];
+  const otherDiffs = Object.entries(typeBank)
+    .filter(([d]) => d !== normalizedDiff)
+    .flatMap(([, qs]) => qs);
 
-  if (bank.length < count) {
-    // Combine across difficulties if needed
-    const allDiffs = Object.values(typeBank).flat();
-    bank = allDiffs;
+  // Also include other domains only as a last resort if the entire domain bank is exhausted
+  const allOtherDomains = Object.entries(DOMAIN_QUESTIONS)
+    .filter(([t]) => t !== normalizedType)
+    .flatMap(([, diffMap]) => Object.values(diffMap).flat());
+
+  const candidatePools = [primaryBank, otherDiffs, allOtherDomains];
+  const selected = [];
+
+  for (const pool of candidatePools) {
+    // Shuffle pool slightly for variety while keeping determinism on small sets
+    const available = pool.filter(q => {
+      const norm = normalizeQuestionText(q.question);
+      return !excludedSet.has(norm) && !selected.some(s => normalizeQuestionText(s.question) === norm);
+    });
+    for (const q of available) {
+      if (selected.length >= count) break;
+      selected.push({ ...q, difficulty: normalizedDiff });
+      excludedSet.add(normalizeQuestionText(q.question));
+    }
+    if (selected.length >= count) break;
   }
 
-  return bank.slice(0, count).map(q => ({
-    ...q,
-    difficulty: normalizedDiff,
-  }));
+  // If all static banks are exhausted, synthesize unique scenario-based questions
+  const focusAngles = [
+    'observability, structured logging, and alerting',
+    'fault tolerance, graceful degradation, and circuit breakers',
+    'API backward compatibility and schema evolution',
+    'security hardening, input validation, and least privilege',
+    'automated testing strategy, CI/CD, and rollback safety',
+    'performance profiling, bottleneck analysis, and caching',
+  ];
+
+  let angleIdx = 0;
+  while (selected.length < count) {
+    const angle = focusAngles[(excludedSet.size + angleIdx) % focusAngles.length];
+    angleIdx++;
+    const roundNum = excludedSet.size + 1;
+    const syntheticQuestion = `Scenario #${roundNum} (${normalizedDiff} ${normalizedType.replace('_', ' ')}): How would you design and implement ${angle} for a ${jobTitle || 'production software'} platform?`;
+    const norm = normalizeQuestionText(syntheticQuestion);
+    if (!excludedSet.has(norm)) {
+      excludedSet.add(norm);
+      selected.push({
+        question: syntheticQuestion,
+        type: `${normalizedType.replace('_', ' ')} — Scenario`,
+        difficulty: normalizedDiff,
+        expectedTopics: [angle, 'Trade-off analysis', 'Production readiness'],
+        timeLimit: 5,
+        hints: ['Clarify constraints first, then discuss concrete architecture and failure modes'],
+      });
+    }
+  }
+
+  return selected;
 }
 
 /**
- * Generate interview questions
+ * Generate interview questions with deduplication against excludeQuestions
  */
-async function generateQuestions({ type, difficulty, jobTitle, jobRequirements, candidateSkills, count = 5 }) {
+async function generateQuestions({
+  type,
+  difficulty,
+  jobTitle,
+  jobRequirements,
+  candidateSkills,
+  count = 5,
+  excludeQuestions = [],
+}) {
   const reqText = Array.isArray(jobRequirements) ? jobRequirements.join(', ') : (jobRequirements || '');
   const skills = (candidateSkills || []).join(', ');
+  const excludedSet = new Set((excludeQuestions || []).map(normalizeQuestionText));
+
+  const excludeBlock = excludeQuestions.length > 0
+    ? `\n\nIMPORTANT: Do NOT repeat, rephrase, or closely overlap with any of these previously asked questions:\n${excludeQuestions.map((q, idx) => `${idx + 1}. ${q}`).join('\n')}`
+    : '';
 
   try {
     const llm = getLLM();
     const structuredLLM = llm.withStructuredOutput(QuestionSetSchema);
     const result = await structuredLLM.invoke(
-      `Generate ${count} ${type} interview questions.\n\nDifficulty: ${difficulty}\nJob Title: ${jobTitle}\nRequirements: ${reqText}\nCandidate Skills: ${skills}\n\nFor each question provide: the question text, type, difficulty, expected topics to cover, time limit in minutes, and helpful hints.`
+      `Generate ${count} unique ${type} interview questions.\n\nDifficulty: ${difficulty}\nJob Title: ${jobTitle}\nRequirements: ${reqText}\nCandidate Skills: ${skills}${excludeBlock}\n\nFor each question provide: the question text, type, difficulty, expected topics to cover, time limit in minutes, and helpful hints.`
     );
     if (result && Array.isArray(result.questions) && result.questions.length > 0) {
-      return result.questions;
+      const uniqueFromLLM = result.questions.filter(q => {
+        const norm = normalizeQuestionText(q.question);
+        if (!norm || excludedSet.has(norm)) return false;
+        excludedSet.add(norm);
+        return true;
+      });
+      if (uniqueFromLLM.length >= count) {
+        return uniqueFromLLM.slice(0, count);
+      }
+      const remaining = count - uniqueFromLLM.length;
+      const fill = fallbackGenerateQuestions({
+        type,
+        difficulty,
+        jobTitle,
+        count: remaining,
+        excludeQuestions: [...excludeQuestions, ...uniqueFromLLM.map(q => q.question)],
+      });
+      return [...uniqueFromLLM, ...fill];
     }
-    return fallbackGenerateQuestions({ type, difficulty, jobTitle, count });
+    return fallbackGenerateQuestions({ type, difficulty, jobTitle, count, excludeQuestions });
   } catch (err) {
     console.warn('LLM interview question generation failed, using curated question bank:', err.message);
-    return fallbackGenerateQuestions({ type, difficulty, jobTitle, count });
+    return fallbackGenerateQuestions({ type, difficulty, jobTitle, count, excludeQuestions });
   }
 }
 
-module.exports = { generateQuestions, QuestionSetSchema };
+/**
+ * Generate a single next unique interview question for an active session
+ */
+async function generateNextQuestion(params) {
+  const [question] = await generateQuestions({ ...params, count: 1 });
+  return question;
+}
+
+module.exports = { generateQuestions, generateNextQuestion, QuestionSetSchema };

@@ -4,7 +4,7 @@
  */
 const { ChatOpenAI } = require('@langchain/openai');
 const { createReactAgent } = require('@langchain/langgraph/prebuilt');
-const { HumanMessage, SystemMessage } = require('@langchain/core/messages');
+const { HumanMessage, AIMessage, SystemMessage } = require('@langchain/core/messages');
 const { createUserTools } = require('../tools.service');
 
 const COPILOT_SYSTEM_PROMPT = `You are an AI Career Copilot — a personal career assistant helping users with their job search.
@@ -26,11 +26,21 @@ Guidelines:
  * @returns {object} LangGraph agent
  */
 function createCopilotAgent(userId) {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey || !apiKey.trim() || apiKey.startsWith('sk-xxxx')) {
+    const err = new Error('OPENAI_API_KEY is not configured. Please set a valid OpenAI API key.');
+    err.status = 401;
+    err.code = 'missing_api_key';
+    throw err;
+  }
+
   const llm = new ChatOpenAI({
     modelName: 'gpt-4o',
     temperature: 0.3,
-    openAIApiKey: process.env.OPENAI_API_KEY,
+    openAIApiKey: apiKey,
     streaming: true,
+    maxRetries: 2,
+    timeout: 30000,
   });
 
   const tools = createUserTools(userId);
@@ -55,9 +65,11 @@ async function* runCopilot(userId, userMessage, chatHistory = []) {
 
   const messages = [
     new SystemMessage(COPILOT_SYSTEM_PROMPT),
-    ...chatHistory.map(msg =>
-      msg.role === 'user' ? new HumanMessage(msg.content) : new SystemMessage(msg.content)
-    ),
+    ...chatHistory
+      .filter(msg => msg && msg.content && msg.role !== 'system')
+      .map(msg =>
+        msg.role === 'user' ? new HumanMessage(msg.content) : new AIMessage(msg.content)
+      ),
     new HumanMessage(userMessage),
   ];
 

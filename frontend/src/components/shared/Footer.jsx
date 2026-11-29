@@ -75,7 +75,7 @@ export default function Footer() {
           <div>
             <h3 className="text-lg font-bold mb-4 text-charcoal">Connect With Us</h3>
             <div className="flex space-x-3 mb-4">
-              <a href="https://faizan-alam-sde-portfolio.vercel.app/" target="_blank" rel="noreferrer" className="p-2.5 rounded-xl bg-neu-base shadow-neu-flat border border-white/30 text-charcoal-dim hover:text-burnt-orange hover:shadow-neu-raised-xs transition" aria-label="Portfolio">
+              <a href="https://faizan-portfolio-fde.vercel.app/" target="_blank" rel="noreferrer" className="p-2.5 rounded-xl bg-neu-base shadow-neu-flat border border-white/30 text-charcoal-dim hover:text-burnt-orange hover:shadow-neu-raised-xs transition" aria-label="Portfolio">
                 <Twitter className="h-4 w-4" />
               </a>
               <a href="https://www.linkedin.com/in/faizan-alam-06897a20b/" target="_blank" rel="noreferrer" className="p-2.5 rounded-xl bg-neu-base shadow-neu-flat border border-white/30 text-charcoal-dim hover:text-burnt-orange hover:shadow-neu-raised-xs transition" aria-label="LinkedIn">
@@ -85,18 +85,14 @@ export default function Footer() {
                 <Instagram className="h-4 w-4" />
               </a>
             </div>
-            <p className="text-xs text-charcoal-dim">
-              Intelligent Job Tracking Platform &bull; Soft UI Edition
-            </p>
+            
           </div>
         </div>
 
         {/* Footer Bottom */}
         <div className="mt-10 pt-6 border-t border-white/15 flex flex-col sm:flex-row justify-between items-center text-xs text-charcoal-dim gap-2">
-          <p>© {new Date().getFullYear()} HireHub. All rights reserved.</p>
-          <p className="flex items-center gap-1.5">
-            Crafted with Soft Dual Shadows &bull; Burnt Orange &bull; Lime Green
-          </p>
+                    <p>   {<Link to="https://www.linkedin.com/in/faizan-alam-06897a20b/">Faizan Alam</Link>}  © {new Date().getFullYear()} HireHub. All rights reserved.</p>
+
         </div>
       </div>
     </footer>
